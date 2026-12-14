@@ -1,0 +1,7 @@
+# Bundle patch layer: register the host-half plugin inside the dsh host process
+# so its HTTP routes (/dsh-aux-judge/*) and the aux_judge tool are wired up at
+# import time. Configuration lives in ~/.dsh/plugins-data/dsh-aux-judge/config.json
+# and is edited from the sidebar (Settings → Aux judge), so no config block here.
+- insert:
+    - id: aux-judge
+      name: dsh-aux-judge

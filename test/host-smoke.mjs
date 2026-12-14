@@ -507,7 +507,7 @@ console.log("cleaned: temp data dir removed (real config untouched)");
 // 基本断言：不通过就退出非 0，别让"只是打印了一遍"冒充通过。
 const problems = [];
 if (report.ping.status !== 200) problems.push(`ping: 期望 200，实际 ${report.ping.status} —— ${report.ping.body}`);
-else if (!/0\.4\.2/.test(report.ping.body)) problems.push(`ping: 版本号不是 0.4.2 —— ${report.ping.body}`);
+else if (!/0\.4\.3/.test(report.ping.body)) problems.push(`ping: 版本号不是 0.4.3 —— ${report.ping.body}`);
 if (!Array.isArray(report.tools) || report.tools.length !== 2) problems.push(`tools: 期望注册 2 个，实际 ${JSON.stringify(report.tools)}`);
 if (report.effectErrors.length > 0) problems.push(`effectErrors: ${JSON.stringify(report.effectErrors)}`);
 if (report.injectErrors.length > 0) problems.push(`injectErrors: ${JSON.stringify(report.injectErrors)}`);

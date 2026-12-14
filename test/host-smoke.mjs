@@ -374,6 +374,11 @@ const reworkStart = followups.length;
 clockSkew += 60000;
 emit(session, { type: "turn/end", data: { reason: { kind: "finished" } } });
 await new Promise((resolve) => setTimeout(resolve, 250));
+// 每轮的自动复核只是背景意见：绝不允许因此返工
+report.reworkAuto = { added: followups.length - reworkStart };
+// 阶段性完工复核才允许返工
+await call("/dsh-aux-judge/review", "POST", "/dsh-aux-judge/review", { sessionId: "smoke-session", milestone: true });
+await new Promise((resolve) => setTimeout(resolve, 100));
 const reworkText = followups.length > reworkStart ? String(followups[followups.length - 1].content[0].text) : "";
 report.rework = {
 	followups: followups.length - reworkStart,
@@ -385,9 +390,8 @@ report.rework = {
 
 // 用户没说话之前最多连着返工 2 次：再来两轮，总数应该停在 2
 for (let index = 0; index < 2; index += 1) {
-	clockSkew += 60000;
-emit(session, { type: "turn/end", data: { reason: { kind: "finished" } } });
-	await new Promise((resolve) => setTimeout(resolve, 250));
+	await call("/dsh-aux-judge/review", "POST", "/dsh-aux-judge/review", { sessionId: "smoke-session", milestone: true });
+	await new Promise((resolve) => setTimeout(resolve, 100));
 }
 report.reworkCap = { total: followups.length - reworkStart };
 const dbgRework = await call("/dsh-aux-judge/debug", "GET", "/dsh-aux-judge/debug");
@@ -403,9 +407,8 @@ report.reworkDebug = {
 emit(session, { type: "user/message", data: { source: { kind: "user" }, content: [{ type: "text", text: "继续" }] } });
 const dbgReset = JSON.parse((await call("/dsh-aux-judge/debug", "GET", "/dsh-aux-judge/debug")).raw);
 report.reworkReset = { streak: dbgReset.rework?.streak?.["smoke-session"] ?? -1 };
-clockSkew += 60000;
-emit(session, { type: "turn/end", data: { reason: { kind: "finished" } } });
-await new Promise((resolve) => setTimeout(resolve, 250));
+await call("/dsh-aux-judge/review", "POST", "/dsh-aux-judge/review", { sessionId: "smoke-session", milestone: true });
+await new Promise((resolve) => setTimeout(resolve, 100));
 report.reworkReset.total = followups.length - reworkStart;
 
 // 关掉开关：一个字都不排
@@ -419,9 +422,8 @@ await call("/dsh-aux-judge/config", "POST", "/dsh-aux-judge/config", {
 	reworkOnIssue: false,
 });
 const offStart = followups.length;
-clockSkew += 60000;
-emit(session, { type: "turn/end", data: { reason: { kind: "finished" } } });
-await new Promise((resolve) => setTimeout(resolve, 250));
+await call("/dsh-aux-judge/review", "POST", "/dsh-aux-judge/review", { sessionId: "smoke-session", milestone: true });
+await new Promise((resolve) => setTimeout(resolve, 100));
 report.reworkOff = { added: followups.length - offStart };
 
 await call("/dsh-aux-judge/config", "POST", "/dsh-aux-judge/config", { provider: "demo", model: "demo-model", effort: "high", autoReview: false, injectReview: true });
@@ -507,7 +509,7 @@ console.log("cleaned: temp data dir removed (real config untouched)");
 // 基本断言：不通过就退出非 0，别让"只是打印了一遍"冒充通过。
 const problems = [];
 if (report.ping.status !== 200) problems.push(`ping: 期望 200，实际 ${report.ping.status} —— ${report.ping.body}`);
-else if (!/0\.4\.3/.test(report.ping.body)) problems.push(`ping: 版本号不是 0.4.3 —— ${report.ping.body}`);
+else if (!/0\.4\.4/.test(report.ping.body)) problems.push(`ping: 版本号不是 0.4.4 —— ${report.ping.body}`);
 if (!Array.isArray(report.tools) || report.tools.length !== 2) problems.push(`tools: 期望注册 2 个，实际 ${JSON.stringify(report.tools)}`);
 if (report.effectErrors.length > 0) problems.push(`effectErrors: ${JSON.stringify(report.effectErrors)}`);
 if (report.injectErrors.length > 0) problems.push(`injectErrors: ${JSON.stringify(report.injectErrors)}`);
@@ -523,6 +525,7 @@ if (!report.rework?.hasHeader) problems.push("rework: 返工消息缺少「辅�
 if (!report.rework?.hasVerdict) problems.push("rework: 返工消息里没有裁决正文");
 if (!report.rework?.noUserWords) problems.push("rework: 返工消息没标明「不是用户说的话」");
 if (report.rework?.source !== "dsh-aux-judge") problems.push(`rework: source.kind 不是插件名 —— ${JSON.stringify(report.rework?.source)}`);
+if (report.reworkAuto?.added !== 0) problems.push(`rework: 每轮自动复核不该返工，实际排了 ${report.reworkAuto?.added}`);
 if (report.rework?.followups !== 1) problems.push(`rework: 第一轮应当排 1 次，实际 ${report.rework?.followups}`);
 if (report.reworkCap?.total !== 2) problems.push(`rework: 连续上限应当是 2，实际 ${report.reworkCap?.total}`);
 if (!report.reworkDebug?.on) problems.push("rework: /debug 里开关状态不对");

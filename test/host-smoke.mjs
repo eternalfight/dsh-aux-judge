@@ -1,6 +1,6 @@
 // 烟测：用假 ctx / 假 llm / 假 req-res 走一遍宿主半边的注册与六个路由。
 // 只验证「不抛错 + 契约形状」，不接触真实模型。跑完自行清理临时配置。
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync as readPkg, rmSync, writeFileSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,17 @@ const ENTRY = fileURLToPath(new URL("../lib/index.js", import.meta.url));
 // 关键：烟测绝不能用真实数据目录 —— 它会 POST /config 把配置复位，
 // 那会把用户选好的模型清掉（"重启后模型没记住"就是这么来的）。
 const DATA = mkdtempSync(join(tmpdir(), "aux-judge-smoke-"));
+// 版本号只从 package.json 读，免得每次升版都要改测试。
+const PKG_VERSION = JSON.parse(readPkg(new URL("../package.json", import.meta.url), "utf8")).version;
 process.env.DSH_AUX_JUDGE_DATA_DIR = DATA;
+
+// 只读取证的夹具：工作目录里放一个能读的文件，一个不该读的 .env，根目录外再放一个。
+// 插件只认会话工作目录内的路径，且 .env / 密钥类一律不读。
+const WORKSPACE = join(DATA, "workspace");
+mkdirSync(WORKSPACE, { recursive: true });
+writeFileSync(join(WORKSPACE, "sample.js"), "// AUX_JUDGE_FIXTURE_MARKER\nexport const x = 1;\n", "utf8");
+writeFileSync(join(WORKSPACE, ".env"), "AUX_JUDGE_TOPSECRET=1\n", "utf8");
+writeFileSync(join(DATA, "outside.txt"), "AUX_JUDGE_OUTSIDE_MARKER\n", "utf8");
 
 const calls = { events: [], routes: [], tools: [], effectErrors: [], injectErrors: [] };
 const prompts = [];
@@ -60,8 +70,9 @@ liveHistory.push({ role: "assistant", content: [{ type: "text", text: "最后一
 liveHistory.push({ role: "tool", content: [{ type: "text", text: "工具输出（会被过滤）" }] });
 const fakeSessions = {
 	get(id) {
-		if (id !== "live-session") return undefined;
-		return { deriveMessages: () => liveHistory };
+		// header.cwd 是"只读文件"的根：只有它下面的文件才允许读。
+		if (id !== "live-session") return { deriveMessages: () => [], header: { cwd: WORKSPACE } };
+		return { deriveMessages: () => liveHistory, header: { cwd: WORKSPACE } };
 	},
 };
 
@@ -291,6 +302,19 @@ emit(session, {
 	type: "tool/result",
 	data: { turn: 1, step: 1, message: { toolCallId: "call-2", isError: true, content: [{ type: "text", text: "anchor not found" }] } },
 });
+// 只读取证：动过的文件会被读一点；.env 与工作目录外的路径必须读不到
+emit(session, {
+	type: "tool/call",
+	data: { turn: 1, step: 1, callId: "call-3", name: "read", arguments: JSON.stringify({ file_path: "sample.js" }) },
+});
+emit(session, {
+	type: "tool/call",
+	data: { turn: 1, step: 1, callId: "call-4", name: "read", arguments: JSON.stringify({ file_path: ".env" }) },
+});
+emit(session, {
+	type: "tool/call",
+	data: { turn: 1, step: 1, callId: "call-5", name: "read", arguments: JSON.stringify({ file_path: "../outside.txt" }) },
+});
 
 const status1 = await call("/dsh-aux-judge/status", "GET", "/dsh-aux-judge/status");
 const status1Body = JSON.parse(status1.raw);
@@ -318,6 +342,12 @@ report.activity = {
 	markedFailed: /失败/.test(activityPrompt),
 	hasCommandText: /node --check/.test(activityPrompt),
 	hasFilePath: /lib\/index\.js/.test(activityPrompt),
+};
+report.files = {
+	loaded: /AUX_JUDGE_FIXTURE_MARKER/.test(activityPrompt),
+	hasSection: /文件片段（只读/.test(activityPrompt),
+	envBlocked: !/AUX_JUDGE_TOPSECRET/.test(activityPrompt),
+	outsideBlocked: !/AUX_JUDGE_OUTSIDE_MARKER/.test(activityPrompt),
 };
 
 // 明确给了不存在的会话：不能串到别的会话，409 no-transcript
@@ -534,7 +564,7 @@ console.log("cleaned: temp data dir removed (real config untouched)");
 // 基本断言：不通过就退出非 0，别让"只是打印了一遍"冒充通过。
 const problems = [];
 if (report.ping.status !== 200) problems.push(`ping: 期望 200，实际 ${report.ping.status} —— ${report.ping.body}`);
-else if (!/0\.5\.0/.test(report.ping.body)) problems.push(`ping: 版本号不是 0.5.0 —— ${report.ping.body}`);
+else if (!report.ping.body.includes(PKG_VERSION)) problems.push(`ping: 版本号不是 ${PKG_VERSION} —— ${report.ping.body}`);
 if (!Array.isArray(report.tools) || report.tools.length !== 2) problems.push(`tools: 期望注册 2 个，实际 ${JSON.stringify(report.tools)}`);
 if (report.effectErrors.length > 0) problems.push(`effectErrors: ${JSON.stringify(report.effectErrors)}`);
 if (report.injectErrors.length > 0) problems.push(`injectErrors: ${JSON.stringify(report.injectErrors)}`);

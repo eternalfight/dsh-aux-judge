@@ -29,6 +29,8 @@ const prompts = [];
 const handlers = new Map();
 const eventHandlers = new Map();
 
+// 第一通回复只给「申请读文件」，验证 批准 → 自动重评 的整条链路。
+let fakeCalls = 0;
 const fakeLlm = {
 	async listProviders() {
 		return [{ id: "demo", name: "Demo Provider" }];
@@ -51,10 +53,11 @@ const fakeLlm = {
 		const text = Array.isArray(content) ? content.filter((b) => b && b.type === "text").map((b) => b.text).join("") : "";
 		prompts.push(text);
 		yield { type: "reasoning-delta", text: "thinking..." };
-		yield {
-			type: "text-delta",
-			text: '{"verdict":"pause","confidence":0.72,"summary":"先补验证再删","risks":[{"point":"不可回滚","why":"删了就没了","severity":"high"}],"changes":["先备份"],"missing":["是否还有别的配置依赖它"],"basisComplete":false}',
-		};
+		fakeCalls += 1;
+		const body = fakeCalls === 1
+			? '{"verdict":"pause","confidence":0.5,"summary":"需要看工作目录外的文件才能下结论","readRequests":["../outside.txt"],"risks":[],"flaws":[],"omissions":[],"revision":[],"missingInfo":["外部文件内容"],"basisComplete":false}'
+			: '{"verdict":"pause","confidence":0.72,"summary":"先补验证再删","risks":[{"point":"不可回滚","why":"删了就没了","severity":"high"}],"changes":["先备份"],"missing":["是否还有别的配置依赖它"],"basisComplete":false}';
+		yield { type: "text-delta", text: body };
 		yield { type: "finish" };
 	},
 };
@@ -349,6 +352,29 @@ report.files = {
 	envBlocked: !/AUX_JUDGE_TOPSECRET/.test(activityPrompt),
 	outsideBlocked: !/AUX_JUDGE_OUTSIDE_MARKER/.test(activityPrompt),
 };
+
+// ── 申请读文件：第一通复核申请目录外文件 → 面板批准 → 自动重评，批准名单记住路径 ──
+const askView = await call("/dsh-aux-judge/ask", "GET", "/dsh-aux-judge/ask?sessionId=smoke-session");
+const askBody = JSON.parse(askView.raw);
+report.ask = {
+	status: askView.statusCode,
+	has: Boolean(askBody.ask),
+	count: (askBody.ask && askBody.ask.paths ? askBody.ask.paths.length : 0),
+	outside: Boolean(askBody.ask && (askBody.ask.paths || []).some((p) => /outside\.txt$/i.test(p))),
+};
+const askApprove = await call("/dsh-aux-judge/ask", "POST", "/dsh-aux-judge/ask", {
+	sessionId: "smoke-session",
+	id: askBody.ask ? askBody.ask.id : "",
+	approve: true,
+});
+report.askApprove = { status: askApprove.statusCode, rerun: JSON.parse(askApprove.raw).rerun === true };
+await new Promise((resolve) => setTimeout(resolve, 150));
+const afterAsk = prompts[prompts.length - 1] ?? "";
+report.askFollowup = { outsideLoaded: /AUX_JUDGE_OUTSIDE_MARKER/.test(afterAsk) };
+// 批准名单落盘：再复核一次，不用再申请就能直接读到目录外文件
+await call("/dsh-aux-judge/review", "POST", "/dsh-aux-judge/review", { sessionId: "smoke-session" });
+const rerunPrompt = prompts[prompts.length - 1] ?? "";
+report.askReused = { outsideLoaded: /AUX_JUDGE_OUTSIDE_MARKER/.test(rerunPrompt) };
 
 // 明确给了不存在的会话：不能串到别的会话，409 no-transcript
 const missing = await call("/dsh-aux-judge/review", "POST", "/dsh-aux-judge/review", { sessionId: "no-such-session" });

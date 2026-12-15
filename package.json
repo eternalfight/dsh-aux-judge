@@ -1,6 +1,6 @@
 {
   "name": "dsh-aux-judge",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "DSH 插件：用另一个模型复核 lead 的决定（设置页 + 右侧栏面板 + aux_judge 工具），会话级开关、自动注入与返工。",

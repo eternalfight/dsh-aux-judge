@@ -1,6 +1,6 @@
 // 烟测：用假 ctx / 假 llm / 假 req-res 走一遍宿主半边的注册与六个路由。
 // 只验证「不抛错 + 契约形状」，不接触真实模型。跑完自行清理临时配置。
-import { existsSync, mkdirSync, mkdtempSync, readFileSync as readPkg, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync as readPkg, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,16 @@ mkdirSync(WORKSPACE, { recursive: true });
 writeFileSync(join(WORKSPACE, "sample.js"), "// AUX_JUDGE_FIXTURE_MARKER\nexport const x = 1;\n", "utf8");
 writeFileSync(join(WORKSPACE, ".env"), "AUX_JUDGE_TOPSECRET=1\n", "utf8");
 writeFileSync(join(DATA, "outside.txt"), "AUX_JUDGE_OUTSIDE_MARKER\n", "utf8");
+// 软链越界：工作目录里放一个指向外面的软链，路径字面上在目录内，真实目标在目录外。
+writeFileSync(join(DATA, "junction-secret.txt"), "AUX_JUDGE_LINKED_MARKER\n", "utf8");
+let linkMade = false;
+try {
+	// 目录 junction 不需要管理员权限，也不需要开发者模式；文件软链在 Windows 上默认会失败。
+	symlinkSync(DATA, join(WORKSPACE, "dirlink"), "junction");
+	linkMade = true;
+} catch {
+	/* 建不出来就只记 linkMade=false，不影响其它断言 */
+}
 
 const calls = { events: [], routes: [], tools: [], effectErrors: [], injectErrors: [] };
 const prompts = [];
@@ -318,6 +328,10 @@ emit(session, {
 	type: "tool/call",
 	data: { turn: 1, step: 1, callId: "call-5", name: "read", arguments: JSON.stringify({ file_path: "../outside.txt" }) },
 });
+emit(session, {
+	type: "tool/call",
+	data: { turn: 1, step: 1, callId: "call-6", name: "read", arguments: JSON.stringify({ file_path: "dirlink/junction-secret.txt" }) },
+});
 
 const status1 = await call("/dsh-aux-judge/status", "GET", "/dsh-aux-judge/status");
 const status1Body = JSON.parse(status1.raw);
@@ -351,6 +365,8 @@ report.files = {
 	hasSection: /文件片段（只读/.test(activityPrompt),
 	envBlocked: !/AUX_JUDGE_TOPSECRET/.test(activityPrompt),
 	outsideBlocked: !/AUX_JUDGE_OUTSIDE_MARKER/.test(activityPrompt),
+	linkBlocked: !/AUX_JUDGE_LINKED_MARKER/.test(activityPrompt),
+	linkMade,
 };
 
 // ── 申请读文件：第一通复核申请目录外文件 → 面板批准 → 自动重评，批准名单记住路径 ──

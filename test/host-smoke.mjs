@@ -274,6 +274,23 @@ emit(session, {
 	type: "assistant/message",
 	data: { message: { content: [{ type: "text", text: "已先备份，再删掉 config.json 并重建，四条路由实测通过。" }] } },
 });
+// 工具流水：辅助模型必须能看到 lead 真的跑了什么、改了什么（这也是它以前只会空谈的原因）
+emit(session, {
+	type: "tool/call",
+	data: { turn: 1, step: 1, callId: "call-1", name: "ops_bash", arguments: JSON.stringify({ command: "node --check lib/index.js" }) },
+});
+emit(session, {
+	type: "tool/result",
+	data: { turn: 1, step: 1, message: { toolCallId: "call-1", isError: false, content: [{ type: "text", text: "exit 0" }] } },
+});
+emit(session, {
+	type: "tool/call",
+	data: { turn: 1, step: 1, callId: "call-2", name: "edit", arguments: JSON.stringify({ file_path: "lib/index.js" }) },
+});
+emit(session, {
+	type: "tool/result",
+	data: { turn: 1, step: 1, message: { toolCallId: "call-2", isError: true, content: [{ type: "text", text: "anchor not found" }] } },
+});
 
 const status1 = await call("/dsh-aux-judge/status", "GET", "/dsh-aux-judge/status");
 const status1Body = JSON.parse(status1.raw);
@@ -294,6 +311,14 @@ report.transcriptNoSession = { status: transcriptAny.statusCode, lines: JSON.par
 const autoReview = await call("/dsh-aux-judge/review", "POST", "/dsh-aux-judge/review", { sessionId: "smoke-session" });
 const autoBody = JSON.parse(autoReview.raw);
 report.reviewFromTranscript = { status: autoReview.statusCode, verdict: autoBody.review?.verdict, auto: autoBody.review?.auto, decision: String(autoBody.review?.decision ?? "").slice(0, 12) };
+const activityPrompt = prompts[prompts.length - 1] ?? "";
+report.activity = {
+	labeledCommand: /跑命令/.test(activityPrompt),
+	labeledEdit: /改文件/.test(activityPrompt),
+	markedFailed: /失败/.test(activityPrompt),
+	hasCommandText: /node --check/.test(activityPrompt),
+	hasFilePath: /lib\/index\.js/.test(activityPrompt),
+};
 
 // 明确给了不存在的会话：不能串到别的会话，409 no-transcript
 const missing = await call("/dsh-aux-judge/review", "POST", "/dsh-aux-judge/review", { sessionId: "no-such-session" });
@@ -509,7 +534,7 @@ console.log("cleaned: temp data dir removed (real config untouched)");
 // 基本断言：不通过就退出非 0，别让"只是打印了一遍"冒充通过。
 const problems = [];
 if (report.ping.status !== 200) problems.push(`ping: 期望 200，实际 ${report.ping.status} —— ${report.ping.body}`);
-else if (!/0\.4\.6/.test(report.ping.body)) problems.push(`ping: 版本号不是 0.4.6 —— ${report.ping.body}`);
+else if (!/0\.5\.0/.test(report.ping.body)) problems.push(`ping: 版本号不是 0.5.0 —— ${report.ping.body}`);
 if (!Array.isArray(report.tools) || report.tools.length !== 2) problems.push(`tools: 期望注册 2 个，实际 ${JSON.stringify(report.tools)}`);
 if (report.effectErrors.length > 0) problems.push(`effectErrors: ${JSON.stringify(report.effectErrors)}`);
 if (report.injectErrors.length > 0) problems.push(`injectErrors: ${JSON.stringify(report.injectErrors)}`);
